@@ -83,6 +83,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import app.tvplayer.player.PlaybackRecovery
 import app.tvplayer.player.PlayerStateHolder
 import app.tvplayer.player.afr.FrameRateMatcher
 import app.tvplayer.torrserver.TorrServerClient
@@ -179,8 +180,7 @@ fun PlayerScreen(
     fun seekBy(deltaMs: Long) {
         if (pendingSeekMs == null) seekOriginMs = player.currentPosition
         val base = pendingSeekMs ?: seekOriginMs
-        val max = state.durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE
-        pendingSeekMs = (base + deltaMs).coerceIn(0L, max)
+        pendingSeekMs = PlaybackRecovery.clampSeekTarget(base + deltaMs, state.durationMs)
         seekTick++
     }
 
@@ -215,7 +215,7 @@ fun PlayerScreen(
     LaunchedEffect(seekTick) {
         if (pendingSeekMs != null) {
             delay(SEEK_COMMIT_DELAY_MS)
-            pendingSeekMs?.let { player.seekTo(it) }
+            pendingSeekMs?.let { state.seekTo(it) }
             pendingSeekMs = null
         }
     }
@@ -549,11 +549,7 @@ fun PlayerScreen(
                     message = describeError(error),
                     details = error.errorCodeName + (error.cause?.message?.let { " · $it" } ?: ""),
                     focusRequester = errorFocus,
-                    onRetry = {
-                        state.clearError()
-                        player.prepare()
-                        player.play()
-                    },
+                    onRetry = { state.retry() },
                     onExit = onExit,
                 )
             }

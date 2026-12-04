@@ -10,6 +10,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -25,13 +26,19 @@ object PlayerFactory {
     const val SEEK_STEP_MS = 10_000L
 
     fun create(context: Context, headers: Map<String, String>): ExoPlayer {
-        // TorrServer может долго отвечать, пока набирает пиров — таймауты побольше
+        // TorrServer может долго отвечать, пока набирает пиров — таймауты побольше.
+        // Connection: close не даёт HttpURLConnection переиспользовать полузакрытый сокет
+        // после отмены предыдущего Range-потока при перемотке.
+        val requestHeaders = buildMap {
+            put("Connection", "close")
+            putAll(headers)
+        }
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(headers["User-Agent"] ?: USER_AGENT)
             .setConnectTimeoutMs(30_000)
             .setReadTimeoutMs(60_000)
             .setAllowCrossProtocolRedirects(true)
-            .setDefaultRequestProperties(headers)
+            .setDefaultRequestProperties(requestHeaders)
 
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
@@ -40,7 +47,7 @@ object PlayerFactory {
         val mediaSourceFactory = DefaultMediaSourceFactory(
             DefaultDataSource.Factory(context, httpFactory),
             extractorsFactory,
-        )
+        ).setLoadErrorHandlingPolicy(TorrentLoadErrorHandlingPolicy())
 
         // EXTENSION_RENDERER_MODE_ON: сначала аппаратный декодер / passthrough по HDMI,
         // а если устройство формат не тянет (DTS, TrueHD...) — программный FFmpeg.
@@ -56,12 +63,18 @@ object PlayerFactory {
             )
         }
 
+        // Обратный буфер 20 с: перемотка назад на 1–2 шага берётся мгновенно из памяти,
+        // без повторного Range-запроса в TorrServer. Верхняя граница 60 с безопасна для 2 ГБ ОЗУ при 4K.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30_000,
-                /* maxBufferMs = */ 120_000,
+                /* minBufferMs = */ 20_000,
+                /* maxBufferMs = */ 60_000,
                 /* bufferForPlaybackMs = */ 2_500,
                 /* bufferForPlaybackAfterRebufferMs = */ 5_000,
+            )
+            .setBackBuffer(
+                /* backBufferDurationMs = */ 20_000,
+                /* retainBackBufferFromKeyframe = */ true,
             )
             .build()
 
@@ -81,6 +94,8 @@ object PlayerFactory {
             .setSeekForwardIncrementMs(SEEK_STEP_MS)
             .build()
             .also {
+                // Перемотка к ближайшему ключевому кадру: быстрее и стабильнее на 4K/торрентах
+                it.setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 // В отладке пишем в logcat выбранные декодеры, форматы и ошибки (тег EventLogger)
                 if (BuildConfig.DEBUG) it.addAnalyticsListener(EventLogger())
             }
